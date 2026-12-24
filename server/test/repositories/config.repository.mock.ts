@@ -81,6 +81,7 @@ const envData: EnvData = {
   },
 
   storage: {
+    chunkedUploadSize: 0,
     ignoreMountCheckErrors: false,
   },
 

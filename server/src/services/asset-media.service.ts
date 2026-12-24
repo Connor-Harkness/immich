@@ -1,5 +1,12 @@
-import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
-import { extname } from 'node:path';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import { rm } from 'node:fs/promises';
+import { extname, join } from 'node:path';
 import sanitize from 'sanitize-filename';
 import { StorageCore } from 'src/cores/storage.core';
 import { Asset } from 'src/database';
@@ -22,6 +29,7 @@ import {
 } from 'src/dtos/asset-media.dto';
 import { AssetDownloadOriginalDto } from 'src/dtos/asset.dto';
 import { AuthDto } from 'src/dtos/auth.dto';
+import { ChunkedUploadCompleteDto } from 'src/dtos/chunked-upload.dto';
 import {
   AssetFileType,
   AssetStatus,
@@ -36,6 +44,7 @@ import { BaseService } from 'src/services/base.service';
 import { UploadFile, UploadRequest } from 'src/types';
 import { requireUploadAccess } from 'src/utils/access';
 import { asUploadRequest, onBeforeLink } from 'src/utils/asset.util';
+import { ChunkedUploadStore, ChunkUploadError } from 'src/utils/chunked-upload';
 import { isAssetChecksumConstraint } from 'src/utils/database';
 import { getFilenameExtension, getFileNameWithoutExtension, ImmichFileResponse } from 'src/utils/file';
 import { mimeTypes } from 'src/utils/mime-types';
@@ -45,8 +54,84 @@ export interface AssetMediaRedirectResponse {
   targetSize: AssetMediaSize | 'original';
 }
 
+type AssetMediaCreateFields = Omit<AssetMediaCreateDto, UploadFieldName.ASSET_DATA> &
+  Partial<Pick<AssetMediaCreateDto, UploadFieldName.ASSET_DATA>>;
+
 @Injectable()
 export class AssetMediaService extends BaseService {
+  getChunkedUploadConfig() {
+    return { chunkSize: this.configRepository.getEnv().storage.chunkedUploadSize ?? 0 };
+  }
+
+  private getChunkedUploadStore() {
+    const { chunkSize } = this.getChunkedUploadConfig();
+    if (!chunkSize) {
+      throw new NotFoundException('Chunked uploads are disabled');
+    }
+    return new ChunkedUploadStore(StorageCore.getBaseFolder(StorageFolder.Upload), chunkSize, 10 * 1024 ** 3);
+  }
+
+  private async withChunkUploadErrors<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof ChunkUploadError) {
+        if (error.message === 'Upload is busy') {
+          throw new ConflictException(error.message);
+        }
+        throw new BadRequestException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  async createChunkedUpload(auth: AuthDto, size: number) {
+    this.requireQuota(auth, size);
+    return this.withChunkUploadErrors(() => this.getChunkedUploadStore().create(auth.user.id, size));
+  }
+
+  async writeUploadChunk(auth: AuthDto, id: string, offset: number, body: AsyncIterable<Buffer>) {
+    return this.withChunkUploadErrors(() => this.getChunkedUploadStore().write(auth.user.id, id, offset, body));
+  }
+
+  async removeChunkedUpload(auth: AuthDto, id: string) {
+    await this.withChunkUploadErrors(() => this.getChunkedUploadStore().remove(auth.user.id, id));
+  }
+
+  async completeChunkedUpload(auth: AuthDto, id: string, dto: ChunkedUploadCompleteDto) {
+    if (!dto.filename) {
+      throw new BadRequestException('Filename is required');
+    }
+    const uuid = this.cryptoRepository.randomUUID();
+    const file: UploadFile = {
+      uuid,
+      checksum: Buffer.alloc(0),
+      originalName: dto.filename,
+      originalPath: '',
+      size: 0,
+    };
+    const request = { auth, fieldName: UploadFieldName.ASSET_DATA, file, body: { filename: dto.filename } };
+    this.canUploadFile(request);
+    file.originalPath = join(this.getUploadFolder(request), this.getUploadFilename(request));
+    const store = this.getChunkedUploadStore();
+    await this.withChunkUploadErrors(async () => {
+      file.size = await store.assemble(auth.user.id, id, file.originalPath);
+    });
+    try {
+      file.checksum = await this.cryptoRepository.hashFile(file.originalPath);
+      const response = await this.uploadAsset(auth, dto, file);
+      try {
+        await store.remove(auth.user.id, id);
+      } catch (error) {
+        this.logger.warn(`Failed to remove completed chunked upload ${id}`, error);
+      }
+      return response;
+    } catch (error) {
+      await rm(file.originalPath, { force: true });
+      throw error;
+    }
+  }
+
   async getUploadAssetIdByChecksum(auth: AuthDto, checksum?: string): Promise<AssetMediaResponseDto | undefined> {
     if (!checksum) {
       return;
@@ -129,7 +214,7 @@ export class AssetMediaService extends BaseService {
 
   async uploadAsset(
     auth: AuthDto,
-    dto: AssetMediaCreateDto,
+    dto: AssetMediaCreateFields,
     file: UploadFile,
     sidecarFile?: UploadFile,
   ): Promise<AssetMediaResponseDto> {
@@ -424,7 +509,7 @@ export class AssetMediaService extends BaseService {
     return created;
   }
 
-  private async create(ownerId: string, dto: AssetMediaCreateDto, file: UploadFile, sidecarFile?: UploadFile) {
+  private async create(ownerId: string, dto: AssetMediaCreateFields, file: UploadFile, sidecarFile?: UploadFile) {
     const asset = await this.assetRepository.create({
       ownerId,
       libraryId: null,

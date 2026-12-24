@@ -77,7 +77,7 @@ export class AssetMediaCreateDto extends AssetMediaBase {
   @ApiPropertyOptional({ description: 'Asset metadata items' })
   @Transform(({ value }) => {
     try {
-      const json = JSON.parse(value);
+      const json = typeof value === 'string' ? JSON.parse(value) : value;
       const items = Array.isArray(json) ? json : [json];
       return items.map((item) => plainToInstance(AssetMetadataUpsertItemDto, item));
     } catch {

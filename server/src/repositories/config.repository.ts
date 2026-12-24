@@ -106,6 +106,7 @@ export interface EnvData {
   storage: {
     ignoreMountCheckErrors: boolean;
     mediaLocation?: string;
+    chunkedUploadSize?: number;
   };
 
   workers: ImmichWorker[];
@@ -152,6 +153,10 @@ const getEnv = (): EnvData => {
       messages.push(`  - ${error.property}=${error.value} (${Object.values(error.constraints || {}).join(', ')})`);
     }
     throw new Error(messages.join('\n'));
+  }
+
+  if (dto.IMMICH_CHUNKED_UPLOAD_SIZE && dto.IMMICH_CHUNKED_UPLOAD_SIZE < 262_144) {
+    throw new Error('IMMICH_CHUNKED_UPLOAD_SIZE must be zero or at least 262144 bytes');
   }
 
   const includedWorkers = asSet(dto.IMMICH_WORKERS_INCLUDE, [ImmichWorker.Api, ImmichWorker.Microservices]);
@@ -330,6 +335,7 @@ const getEnv = (): EnvData => {
     storage: {
       ignoreMountCheckErrors: !!dto.IMMICH_IGNORE_MOUNT_CHECK_ERRORS,
       mediaLocation: dto.IMMICH_MEDIA_LOCATION,
+      chunkedUploadSize: dto.IMMICH_CHUNKED_UPLOAD_SIZE ?? 0,
     },
 
     telemetry: {

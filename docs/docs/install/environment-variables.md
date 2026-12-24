@@ -36,6 +36,7 @@ These environment variables are used by the `docker-compose.yml` file and do **N
 | `IMMICH_LOG_LEVEL`                  | Log level (verbose, debug, log, warn, error)                                              |            `log`             | server, machine learning | api, microservices |
 | `IMMICH_LOG_FORMAT`                 | Log output format (`console`, `json`)                                                     |          `console`           | server                   | api, microservices |
 | `IMMICH_MEDIA_LOCATION`             | Media location inside the container ⚠️**You probably shouldn't set this**<sup>\*2</sup>⚠️ |           `/data`            | server                   | api, microservices |
+| `IMMICH_CHUNKED_UPLOAD_SIZE`       | Android upload chunk size in bytes; `0` disables chunked uploads                         |             `0`              | server                   | api                |
 | `IMMICH_CONFIG_FILE`                | Path to config file                                                                       |                              | server                   | api, microservices |
 | `NO_COLOR`                          | Set to `true` to disable color-coded log output                                           |           `false`            | server, machine learning |                    |
 | `CPU_CORES`                         | Number of cores available to the Immich server                                            | auto-detected CPU core count | server                   |                    |
@@ -50,6 +51,14 @@ These environment variables are used by the `docker-compose.yml` file and do **N
 `TZ` is used by `exiftool` as a fallback in case the timezone cannot be determined from the image metadata. It is also used for logfile timestamps and cron job execution.
 
 \*2: This path is where the Immich code looks for the files, which is internal to the docker container. Setting it to a path on your host will certainly break things, you should use the `UPLOAD_LOCATION` variable instead.
+
+To enable Android chunked uploads, pass `IMMICH_CHUNKED_UPLOAD_SIZE` to the server container (for example,
+`8388608` for 8 MiB). The allowed range is 262144–67108864 bytes. Configure any reverse proxy to allow requests
+slightly larger than this value. Files up to 10 GiB can be uploaded in chunks; smaller files and older servers
+continue to use the normal upload endpoint. Unfinished sessions expire after 24 hours and are cleaned up the next
+time the same user starts a chunked upload. Chunk staging and final assembly require additional free disk space.
+An unclean server shutdown can leave a session locked; with the server stopped, abandoned session folders under
+`upload/<user-id>/.chunked/` can be removed manually.
 
 ## Workers
 

@@ -1,5 +1,3 @@
-import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:cancellation_token_http/http.dart' as http;
@@ -20,6 +18,7 @@ import 'package:immich_mobile/repositories/album_media.repository.dart';
 import 'package:immich_mobile/repositories/asset.repository.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/file_media.repository.dart';
+import 'package:immich_mobile/repositories/upload.repository.dart';
 import 'package:immich_mobile/services/album.service.dart';
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/app_settings.service.dart';
@@ -39,6 +38,7 @@ final backupServiceProvider = Provider(
     ref.watch(fileMediaRepositoryProvider),
     ref.watch(assetRepositoryProvider),
     ref.watch(assetMediaRepositoryProvider),
+    ref.watch(assetUploadRepositoryProvider),
   ),
 );
 
@@ -52,6 +52,7 @@ class BackupService {
   final FileMediaRepository _fileMediaRepository;
   final AssetRepository _assetRepository;
   final AssetMediaRepository _assetMediaRepository;
+  final AssetUploadRepository _uploadRepository;
 
   BackupService(
     this._apiService,
@@ -61,6 +62,7 @@ class BackupService {
     this._fileMediaRepository,
     this._assetRepository,
     this._assetMediaRepository,
+    this._uploadRepository,
   );
 
   Future<List<String>?> getDeviceBackupAsset() async {
@@ -244,7 +246,6 @@ class BackupService {
     final bool isIgnoreIcloudAssets = _appSetting.getSetting(AppSettingsEnum.ignoreIcloudAssets);
     final shouldSyncAlbums = _appSetting.getSetting(AppSettingsEnum.syncAlbums);
     final String deviceId = Store.get(StoreKey.deviceId);
-    final String savedEndpoint = Store.get(StoreKey.serverEndpoint);
     final List<String> duplicatedAssetIds = [];
     bool anyErrors = false;
 
@@ -305,28 +306,15 @@ class BackupService {
             }
           }
 
-          final fileStream = file.openRead();
-          final assetRawUploadData = http.MultipartFile(
-            "assetData",
-            fileStream,
-            file.lengthSync(),
-            filename: originalFileName,
-          );
-
-          final baseRequest = MultipartRequest(
-            'POST',
-            Uri.parse('$savedEndpoint/assets'),
-            onProgress: ((bytes, totalBytes) => onProgress(bytes, totalBytes)),
-          );
-
-          baseRequest.headers.addAll(ApiService.getRequestHeaders());
-          baseRequest.fields['deviceAssetId'] = asset.localId!;
-          baseRequest.fields['deviceId'] = deviceId;
-          baseRequest.fields['fileCreatedAt'] = asset.fileCreatedAt.toUtc().toIso8601String();
-          baseRequest.fields['fileModifiedAt'] = asset.fileModifiedAt.toUtc().toIso8601String();
-          baseRequest.fields['isFavorite'] = asset.isFavorite.toString();
-          baseRequest.fields['duration'] = asset.duration.toString();
-          baseRequest.files.add(assetRawUploadData);
+          final headers = ApiService.getRequestHeaders();
+          final fields = {
+            'deviceAssetId': asset.localId!,
+            'deviceId': deviceId,
+            'fileCreatedAt': asset.fileCreatedAt.toUtc().toIso8601String(),
+            'fileModifiedAt': asset.fileModifiedAt.toUtc().toIso8601String(),
+            'isFavorite': asset.isFavorite.toString(),
+            'duration': asset.duration.toString(),
+          };
 
           onCurrentAsset(
             CurrentUploadAsset(
@@ -341,24 +329,59 @@ class BackupService {
 
           String? livePhotoVideoId;
           if (asset.local!.isLivePhoto && livePhotoFile != null) {
-            livePhotoVideoId = await uploadLivePhotoVideo(originalFileName, livePhotoFile, baseRequest, cancelToken);
+            final result = await _uploadRepository.uploadFile(
+              file: livePhotoFile,
+              originalFileName: p.setExtension(originalFileName, p.extension(livePhotoFile.path)),
+              headers: headers,
+              fields: fields,
+              httpClient: httpClient,
+              cancelToken: cancelToken,
+              onProgress: onProgress,
+              logContext: 'livePhotoVideo[${asset.localId}]',
+            );
+            if (result.isCancelled) {
+              anyErrors = true;
+              break;
+            }
+            if (!result.isSuccess && result.statusCode == null) {
+              anyErrors = true;
+              continue;
+            }
+            if (!result.isSuccess) {
+              _log.warning(
+                'Error(${result.statusCode}) uploading live photo for ${asset.localId}: ${result.errorMessage}',
+              );
+            }
+            livePhotoVideoId = result.remoteAssetId;
           }
 
           if (livePhotoVideoId != null) {
-            baseRequest.fields['livePhotoVideoId'] = livePhotoVideoId;
+            fields['livePhotoVideoId'] = livePhotoVideoId;
           }
 
-          final response = await httpClient.send(baseRequest, cancellationToken: cancelToken);
-
-          final responseBody = jsonDecode(await response.stream.bytesToString());
-
-          if (![200, 201].contains(response.statusCode)) {
-            final error = responseBody;
-            final errorMessage = error['message'] ?? error['error'];
+          final result = await _uploadRepository.uploadFile(
+            file: file,
+            originalFileName: originalFileName,
+            headers: headers,
+            fields: fields,
+            httpClient: httpClient,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+            logContext: 'asset[${asset.localId}]',
+          );
+          if (result.isCancelled) {
+            anyErrors = true;
+            break;
+          }
+          if (!result.isSuccess) {
+            final errorMessage = result.errorMessage ?? 'Upload failed';
+            if (result.statusCode == null) {
+              anyErrors = true;
+            }
 
             dPrint(
               () =>
-                  "Error(${error['statusCode']}) uploading ${asset.localId} | $originalFileName | Created on ${asset.fileCreatedAt} | ${error['error']}",
+                  "Error(${result.statusCode}) uploading ${asset.localId} | $originalFileName | Created on ${asset.fileCreatedAt} | $errorMessage",
             );
 
             onError(
@@ -381,7 +404,7 @@ class BackupService {
           }
 
           bool isDuplicate = false;
-          if (response.statusCode == 200) {
+          if (result.statusCode == 200) {
             isDuplicate = true;
             duplicatedAssetIds.add(asset.localId!);
           }
@@ -389,13 +412,13 @@ class BackupService {
           onSuccess(
             SuccessUploadAsset(
               candidate: candidate,
-              remoteAssetId: responseBody['id'] as String,
+              remoteAssetId: result.remoteAssetId!,
               isDuplicate: isDuplicate,
             ),
           );
 
           if (shouldSyncAlbums) {
-            await _albumService.syncUploadAlbums(candidate.albumNames, [responseBody['id'] as String]);
+            await _albumService.syncUploadAlbums(candidate.albumNames, [result.remoteAssetId!]);
           }
         }
       } on http.CancelledException {
@@ -425,76 +448,10 @@ class BackupService {
     return !anyErrors;
   }
 
-  Future<String?> uploadLivePhotoVideo(
-    String originalFileName,
-    File? livePhotoVideoFile,
-    MultipartRequest baseRequest,
-    http.CancellationToken cancelToken,
-  ) async {
-    if (livePhotoVideoFile == null) {
-      return null;
-    }
-    final livePhotoTitle = p.setExtension(originalFileName, p.extension(livePhotoVideoFile.path));
-    final fileStream = livePhotoVideoFile.openRead();
-    final livePhotoRawUploadData = http.MultipartFile(
-      "assetData",
-      fileStream,
-      livePhotoVideoFile.lengthSync(),
-      filename: livePhotoTitle,
-    );
-    final livePhotoReq = MultipartRequest(baseRequest.method, baseRequest.url, onProgress: baseRequest.onProgress)
-      ..headers.addAll(baseRequest.headers)
-      ..fields.addAll(baseRequest.fields);
-
-    livePhotoReq.files.add(livePhotoRawUploadData);
-
-    var response = await httpClient.send(livePhotoReq, cancellationToken: cancelToken);
-
-    var responseBody = jsonDecode(await response.stream.bytesToString());
-
-    if (![200, 201].contains(response.statusCode)) {
-      var error = responseBody;
-
-      dPrint(
-        () => "Error(${error['statusCode']}) uploading livePhoto for assetId | $livePhotoTitle | ${error['error']}",
-      );
-    }
-
-    return responseBody.containsKey('id') ? responseBody['id'] : null;
-  }
-
   String _getAssetType(AssetType assetType) => switch (assetType) {
     AssetType.audio => "AUDIO",
     AssetType.image => "IMAGE",
     AssetType.video => "VIDEO",
     AssetType.other => "OTHER",
   };
-}
-
-class MultipartRequest extends http.MultipartRequest {
-  /// Creates a new [MultipartRequest].
-  MultipartRequest(super.method, super.url, {required this.onProgress});
-
-  final void Function(int bytes, int totalBytes) onProgress;
-
-  /// Freezes all mutable fields and returns a
-  /// single-subscription [http.ByteStream]
-  /// that will emit the request body.
-  @override
-  http.ByteStream finalize() {
-    final byteStream = super.finalize();
-
-    final total = contentLength;
-    var bytes = 0;
-
-    final t = StreamTransformer.fromHandlers(
-      handleData: (List<int> data, EventSink<List<int>> sink) {
-        bytes += data.length;
-        onProgress.call(bytes, total);
-        sink.add(data);
-      },
-    );
-    final stream = byteStream.transform(t);
-    return http.ByteStream(stream);
-  }
 }

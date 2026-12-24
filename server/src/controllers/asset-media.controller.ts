@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -35,6 +36,13 @@ import {
 } from 'src/dtos/asset-media.dto';
 import { AssetDownloadOriginalDto } from 'src/dtos/asset.dto';
 import { AuthDto } from 'src/dtos/auth.dto';
+import {
+  ChunkedUploadCompleteDto,
+  ChunkedUploadConfigDto,
+  ChunkedUploadCreateDto,
+  ChunkedUploadCreatedDto,
+  ChunkedUploadOffsetDto,
+} from 'src/dtos/chunked-upload.dto';
 import { ApiTag, ImmichHeader, Permission, RouteKey } from 'src/enum';
 import { AssetUploadInterceptor } from 'src/middleware/asset-upload.interceptor';
 import { Auth, Authenticated, FileResponse } from 'src/middleware/auth.guard';
@@ -52,6 +60,63 @@ export class AssetMediaController {
     private logger: LoggingRepository,
     private service: AssetMediaService,
   ) {}
+
+  @Get('chunked-upload/config')
+  @Authenticated({ permission: Permission.AssetUpload })
+  @ApiResponse({ status: 200, type: ChunkedUploadConfigDto })
+  @Endpoint({ summary: 'Get chunked upload configuration', history: new HistoryBuilder().added('v2').beta('v2') })
+  getChunkedUploadConfig(): ChunkedUploadConfigDto {
+    return this.service.getChunkedUploadConfig();
+  }
+
+  @Post('chunked-upload')
+  @Authenticated({ permission: Permission.AssetUpload })
+  @ApiResponse({ status: 201, type: ChunkedUploadCreatedDto })
+  @Endpoint({ summary: 'Start a chunked upload', history: new HistoryBuilder().added('v2').beta('v2') })
+  createChunkedUpload(@Auth() auth: AuthDto, @Body() dto: ChunkedUploadCreateDto): Promise<ChunkedUploadCreatedDto> {
+    return this.service.createChunkedUpload(auth, dto.size);
+  }
+
+  @Put('chunked-upload/:id/:offset')
+  @Authenticated({ permission: Permission.AssetUpload })
+  @ApiConsumes('application/octet-stream')
+  @ApiBody({ schema: { type: 'string', format: 'binary' } })
+  @ApiResponse({ status: 200, type: ChunkedUploadOffsetDto })
+  @Endpoint({ summary: 'Upload an asset chunk', history: new HistoryBuilder().added('v2').beta('v2') })
+  writeUploadChunk(
+    @Auth() auth: AuthDto,
+    @Param('id') id: string,
+    @Param('offset') offset: string,
+    @Req() request: Request,
+  ): Promise<ChunkedUploadOffsetDto> {
+    return this.service.writeUploadChunk(auth, id, Number(offset), request);
+  }
+
+  @Post('chunked-upload/:id/complete')
+  @Authenticated({ permission: Permission.AssetUpload })
+  @ApiResponse({ status: 200, type: AssetMediaResponseDto })
+  @ApiResponse({ status: 201, type: AssetMediaResponseDto })
+  @Endpoint({ summary: 'Complete a chunked upload', history: new HistoryBuilder().added('v2').beta('v2') })
+  async completeChunkedUpload(
+    @Auth() auth: AuthDto,
+    @Param('id') id: string,
+    @Body() dto: ChunkedUploadCompleteDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AssetMediaResponseDto> {
+    const result = await this.service.completeChunkedUpload(auth, id, dto);
+    if (result.status === AssetMediaStatus.DUPLICATE) {
+      res.status(HttpStatus.OK);
+    }
+    return result;
+  }
+
+  @Delete('chunked-upload/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Authenticated({ permission: Permission.AssetUpload })
+  @Endpoint({ summary: 'Cancel a chunked upload', history: new HistoryBuilder().added('v2').beta('v2') })
+  async removeChunkedUpload(@Auth() auth: AuthDto, @Param('id') id: string): Promise<void> {
+    await this.service.removeChunkedUpload(auth, id);
+  }
 
   @Post()
   @Authenticated({ permission: Permission.AssetUpload, sharedLink: true })

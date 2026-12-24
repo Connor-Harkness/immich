@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsEnum, IsInt, IsString, Matches } from 'class-validator';
+import { IsEnum, IsInt, IsString, Matches, Max, Min } from 'class-validator';
 import { ImmichEnvironment, LogFormat, LogLevel } from 'src/enum';
 import { IsIPRange, Optional, ValidateBoolean } from 'src/validation';
 
@@ -13,6 +13,13 @@ enum DatabaseSslMode {
 }
 
 export class EnvDto {
+  @IsInt()
+  @Min(0)
+  @Max(67_108_864)
+  @Optional()
+  @Type(() => Number)
+  IMMICH_CHUNKED_UPLOAD_SIZE?: number;
+
   @IsInt()
   @Optional()
   @Type(() => Number)

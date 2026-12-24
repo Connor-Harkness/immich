@@ -10,6 +10,7 @@ const resetEnv = () => {
   for (const env of [
     'IMMICH_ALLOW_EXTERNAL_PLUGINS',
     'IMMICH_ALLOW_SETUP',
+    'IMMICH_CHUNKED_UPLOAD_SIZE',
     'IMMICH_ENV',
     'IMMICH_WORKERS_INCLUDE',
     'IMMICH_WORKERS_EXCLUDE',
@@ -80,6 +81,19 @@ describe('getEnv', () => {
 
     expect(config.plugins.external).toEqual({ allow: false });
     expect(config.setup).toEqual({ allow: true });
+    expect(config.storage.chunkedUploadSize).toBe(0);
+  });
+
+  describe('IMMICH_CHUNKED_UPLOAD_SIZE', () => {
+    it('accepts a configured chunk size', () => {
+      process.env.IMMICH_CHUNKED_UPLOAD_SIZE = '8388608';
+      expect(getEnv().storage.chunkedUploadSize).toBe(8_388_608);
+    });
+
+    it.each(['-1', '1', '67108865', 'invalid'])('rejects invalid size %s', (value) => {
+      process.env.IMMICH_CHUNKED_UPLOAD_SIZE = value;
+      expect(() => getEnv()).toThrow();
+    });
   });
 
   describe('IMMICH_MEDIA_LOCATION', () => {

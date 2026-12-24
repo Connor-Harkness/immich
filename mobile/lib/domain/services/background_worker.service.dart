@@ -245,6 +245,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
           return _ref?.read(driftBackupProvider.notifier).startBackupWithURLSession(currentUser.id);
         }
 
+        // Android runs the shared upload transport in the background isolate.
         return _ref
             ?.read(foregroundUploadServiceProvider)
             .uploadCandidates(currentUser.id, _cancellationToken, useSequentialUpload: true);
