@@ -6,7 +6,6 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
@@ -28,7 +27,7 @@ class MockHttpClient extends Mock implements cancellable.Client {}
 
 class MockConnectivityApi extends Mock implements ConnectivityApi {}
 
-class FakeRequest extends Fake implements http.BaseRequest {}
+class FakeRequest extends Fake implements cancellable.BaseRequest {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -65,13 +64,13 @@ void main() {
 
   tearDownAll(() => db.close());
 
-  http.StreamedResponse response(int status, Object body) =>
-      http.StreamedResponse(Stream.value(utf8.encode(jsonEncode(body))), status);
+  cancellable.StreamedResponse response(int status, Object body) =>
+      cancellable.StreamedResponse(Stream.value(utf8.encode(jsonEncode(body))), status);
 
   test('uploads chunks in order and completes the asset', () async {
-    final requests = <http.BaseRequest>[];
+    final requests = <cancellable.BaseRequest>[];
     when(() => client.send(any(), cancellationToken: token)).thenAnswer((invocation) async {
-      final request = invocation.positionalArguments.single as http.BaseRequest;
+      final request = invocation.positionalArguments.single as cancellable.BaseRequest;
       requests.add(request);
       if (request.method == 'GET') return response(200, {'chunkSize': 262144});
       if (request.url.path.endsWith('/complete')) return response(201, {'id': 'asset-id'});
@@ -95,16 +94,16 @@ void main() {
     expect(result.remoteAssetId, 'asset-id');
     expect(result.statusCode, 201);
     expect(requests.map((request) => request.method), ['GET', 'POST', 'PUT', 'PUT', 'POST']);
-    expect((requests[2] as http.Request).bodyBytes, hasLength(262144));
-    expect((requests[3] as http.Request).bodyBytes, hasLength(1));
-    expect(jsonDecode((requests.last as http.Request).body)['filename'], 'photo.jpg');
+    expect((requests[2] as cancellable.Request).bodyBytes, hasLength(262144));
+    expect((requests[3] as cancellable.Request).bodyBytes, hasLength(1));
+    expect(jsonDecode((requests.last as cancellable.Request).body)['filename'], 'photo.jpg');
     expect(progress, [262144, 262145]);
   });
 
   test('falls back to the existing multipart endpoint for older servers', () async {
-    final requests = <http.BaseRequest>[];
+    final requests = <cancellable.BaseRequest>[];
     when(() => client.send(any(), cancellationToken: token)).thenAnswer((invocation) async {
-      final request = invocation.positionalArguments.single as http.BaseRequest;
+      final request = invocation.positionalArguments.single as cancellable.BaseRequest;
       requests.add(request);
       if (request.method == 'GET') return response(404, {'message': 'Not found'});
       return response(200, {'id': 'duplicate'});
@@ -123,7 +122,7 @@ void main() {
 
     expect(result.remoteAssetId, 'duplicate');
     expect(result.statusCode, 200);
-    expect(requests.last, isA<http.MultipartRequest>());
+    expect(requests.last, isA<cancellable.MultipartRequest>());
     expect(requests.last.url.path, '/api/assets');
   });
 
@@ -148,15 +147,44 @@ void main() {
     verify(() => client.send(any(), cancellationToken: token)).called(1);
   });
 
+  test('retries a chunk after a cancellable HTTP client exception', () async {
+    var attempts = 0;
+    when(() => client.send(any(), cancellationToken: token)).thenAnswer((invocation) async {
+      final request = invocation.positionalArguments.single as cancellable.BaseRequest;
+      if (request.method == 'GET') return response(200, {'chunkSize': 262144});
+      if (request.url.path.endsWith('/complete')) return response(201, {'id': 'asset-id'});
+      if (request.method == 'POST') return response(201, {'id': 'upload-id', 'chunkSize': 262144});
+      if (request.url.path.endsWith('/0')) {
+        if (++attempts == 1) throw cancellable.ClientException('Connection failed');
+        return response(200, {'offset': 262144});
+      }
+      return response(200, {'offset': 262145});
+    });
+
+    final result = await AssetUploadRepository().uploadFile(
+      file: file,
+      originalFileName: 'photo.jpg',
+      headers: {},
+      fields: {},
+      httpClient: client,
+      cancelToken: token,
+      onProgress: (_, __) {},
+      logContext: 'test',
+    );
+
+    expect(result.remoteAssetId, 'asset-id');
+    expect(attempts, 2);
+  });
+
   test('removes the session when a chunk fails', () async {
-    final requests = <http.BaseRequest>[];
+    final requests = <cancellable.BaseRequest>[];
     when(() => client.send(any(), cancellationToken: any(named: 'cancellationToken'))).thenAnswer((invocation) async {
-      final request = invocation.positionalArguments.single as http.BaseRequest;
+      final request = invocation.positionalArguments.single as cancellable.BaseRequest;
       requests.add(request);
       if (request.method == 'GET') return response(200, {'chunkSize': 262144});
       if (request.method == 'POST') return response(201, {'id': 'upload-id', 'chunkSize': 262144});
       if (request.method == 'PUT') return response(400, {'message': 'Invalid chunk'});
-      return http.StreamedResponse(const Stream.empty(), 204);
+      return cancellable.StreamedResponse(const Stream.empty(), 204);
     });
 
     final result = await AssetUploadRepository().uploadFile(
@@ -185,7 +213,7 @@ void main() {
       final settings = MockAppSettingsService();
       final assetMedia = MockAssetMediaRepository();
       final entity = MockAssetEntity();
-      final requests = <http.BaseRequest>[];
+      final requests = <cancellable.BaseRequest>[];
 
       when(() => backup.getCandidates('user')).thenAnswer((_) async => [asset]);
       when(() => connectivity.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);
@@ -198,7 +226,7 @@ void main() {
       when(() => storage.getFileForAsset(asset.id)).thenAnswer((_) async => file);
       when(() => assetMedia.getOriginalFilename(asset.id)).thenAnswer((_) async => asset.name);
       when(() => client.send(any(), cancellationToken: token)).thenAnswer((invocation) async {
-        final request = invocation.positionalArguments.single as http.BaseRequest;
+        final request = invocation.positionalArguments.single as cancellable.BaseRequest;
         requests.add(request);
         if (request.method == 'GET') return response(200, {'chunkSize': 262144});
         if (request.url.path.endsWith('/complete')) return response(201, {'id': 'asset-id'});

@@ -82,12 +82,16 @@ Edit `docker/.env`: set `UPLOAD_LOCATION` to a suitable local directory, change 
 `IMMICH_CHUNKED_UPLOAD_SIZE=8388608` to enable 8 MiB chunks. Chunking is disabled by default; see the
 [environment variable documentation](docs/docs/install/environment-variables.md) for limits and cleanup details.
 
-Build and start the server, web interface, machine learning, database, and Valkey:
+Build and start the server, web interface, machine learning, database, and Valkey. Explicitly enable BuildKit:
 
 ```bash
-docker compose -f docker/docker-compose.prod.yml build immich-server immich-machine-learning
-docker compose -f docker/docker-compose.prod.yml up -d immich-server immich-machine-learning
+DOCKER_BUILDKIT=1 docker compose -f docker/docker-compose.prod.yml build immich-server immich-machine-learning
+docker compose -f docker/docker-compose.prod.yml up -d --no-build immich-server immich-machine-learning
 ```
+
+Docker Compose v2 and the Buildx plugin are required. The legacy builder processes unused build stages, including
+the ARM64-only ARMNN stage, and can fail with `unsupported ELF machine number 183` on x86_64 even when building
+the CPU image. Make sure `docker compose version` and `docker buildx version` work, then rerun the build command above.
 
 The server Dockerfile builds and bundles the web interface in the same image. Open `http://localhost:2283`.
 The Compose file stores photos and PostgreSQL data under `UPLOAD_LOCATION`; use a local filesystem for the
