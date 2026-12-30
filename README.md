@@ -59,6 +59,59 @@
 - [Translations](https://docs.immich.app/developer/translations)
 - [Contributing](https://docs.immich.app/overview/support-the-project)
 
+## Build this branch
+
+These instructions build the self-hosted server, its web interface, and the Android app from this checkout.
+They require Docker with Compose and BuildKit, Flutter 3.35.7, Java 17, the Android SDK (including SDK 35 and
+NDK 28.2.13676358), and `make`. The server and mobile builds download dependencies.
+
+### Server and web
+
+From the repository root, create a local configuration if `docker/.env` does not already exist:
+
+```bash
+cp docker/example.env docker/.env
+```
+
+Edit `docker/.env`: set `UPLOAD_LOCATION` to a suitable local directory, change `DB_PASSWORD`, and add
+`IMMICH_CHUNKED_UPLOAD_SIZE=8388608` to enable 8 MiB chunks. Chunking is disabled by default; see the
+[environment variable documentation](docs/docs/install/environment-variables.md) for limits and cleanup details.
+
+Build and start the server, web interface, machine learning, database, and Valkey:
+
+```bash
+docker compose -f docker/docker-compose.prod.yml build immich-server immich-machine-learning
+docker compose -f docker/docker-compose.prod.yml up -d immich-server immich-machine-learning
+```
+
+The server Dockerfile builds and bundles the web interface in the same image. Open `http://localhost:2283`.
+The Compose file stores photos and PostgreSQL data under `UPLOAD_LOCATION`; use a local filesystem for the
+database, and back up existing data before upgrading. If using a reverse proxy, allow requests slightly larger
+than the configured chunk size.
+
+### Android APK
+
+From the repository root:
+
+```bash
+cd mobile
+flutter pub get
+dart run easy_localization:generate -S ../i18n
+dart run bin/generate_keys.dart
+make pigeon
+flutter build apk --debug
+```
+
+The installable debug APK is `mobile/build/app/outputs/flutter-apk/app-debug.apk`. Install it on an Android
+device and enter the server URL reachable from that device, for example `http://<server-ip>:2283` (not
+`localhost` on a separate phone). The debug app has a different application ID from the release app.
+
+For a release APK, provide a signing keystore at `mobile/android/key.jks` and configure `keyAlias`,
+`keyPassword`, and `storePassword` in the untracked `mobile/android/key.properties`, or set `ALIAS`,
+`ANDROID_KEY_PASSWORD`, and `ANDROID_STORE_PASSWORD` in the environment. Keep these credentials private.
+Then run `flutter build apk --release` from `mobile`; the output is
+`mobile/build/app/outputs/flutter-apk/app-release.apk`.
+
 ## Demo
 
 Access the demo [here](https://demo.immich.app). For the mobile app, you can use `https://demo.immich.app` for the `Server Endpoint URL`.
