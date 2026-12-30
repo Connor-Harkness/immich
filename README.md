@@ -65,6 +65,11 @@ These instructions build the self-hosted server, its web interface, and the Andr
 They require Docker with Compose and BuildKit, Flutter 3.35.7, Java 17, the Android SDK (including SDK 35 and
 NDK 28.2.13676358), and `make`. The server and mobile builds download dependencies.
 
+On x86_64 CachyOS or another Arch-based distribution, run `scripts/install-build-deps.sh` as a regular
+user to install the dependencies. It invokes `sudo` for a full system upgrade and package installation,
+downloads Flutter and Android SDK tools, and prompts for Android SDK licenses. Follow its printed environment
+and Docker instructions before building; it does not configure release signing.
+
 ### Server and web
 
 From the repository root, create a local configuration if `docker/.env` does not already exist:
