@@ -5,6 +5,23 @@ allprojects {
         google()
         mavenCentral()
     }
+
+    // home_widget declares dynamic versions (e.g. 1.+) which float to releases
+    // needing a newer compileSdk and Android Gradle plugin than this project uses.
+    // Keep these in sync with app/build.gradle.
+    configurations.all {
+        resolutionStrategy.eachDependency { details ->
+            def pinned = [
+                'androidx.glance': '1.1.1',
+                'androidx.work': '2.9.1',
+                'org.jetbrains.kotlinx:kotlinx-coroutines-android': '1.9.0',
+            ]
+            def version = pinned[details.requested.group] ?: pinned["${details.requested.group}:${details.requested.name}".toString()]
+            if (version && details.requested.version?.endsWith('+')) {
+                details.useVersion(version)
+            }
+        }
+    }
 }
 
 rootProject.buildDir = '../build'
